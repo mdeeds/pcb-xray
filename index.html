@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PCB X-Ray Aligner</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <div class="controls">
+        <div class="panel">
+            <h2>Inputs</h2>
+            <label class="file-upload">
+                Front Image (Top)
+                <input type="file" id="input-front" accept="image/*">
+            </label>
+            <label class="file-upload">
+                Back Image (Bottom, Auto-Flipped)
+                <input type="file" id="input-back" accept="image/*">
+            </label>
+        </div>
+
+        <div class="panel">
+            <h2>Alignment</h2>
+            <label>
+                Opacity Blend
+                <input type="range" id="slider-opacity" min="0" max="1" step="0.01" value="0.5">
+            </label>
+            <p class="help-text">
+                <strong>Shift + Click:</strong> Add Control Point<br>
+                <strong>Ctrl + Drag Point:</strong> Warp (Align)<br>
+                <strong>Drag Point:</strong> Move on Screen
+            </p>
+        </div>
+
+        <div class="panel">
+            <h2>Annotations</h2>
+            <button id="btn-add-text">Add Text Label</button>
+        </div>
+
+        <div class="panel" id="status-panel">
+            <span id="status-text">Ready</span>
+        </div>
+    </div>
+
+    <div class="workspace">
+        <div id="canvas-container">
+            <canvas id="canvas-main"></canvas>
+            <canvas id="canvas-ui"></canvas>
+            <div id="annotations-layer"></div>
+        </div>
+    </div>
+
+    <script type="module" src="script.js"></script>
+</body>
+
+</html>
