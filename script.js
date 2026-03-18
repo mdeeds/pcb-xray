@@ -39,6 +39,139 @@ const state = {
     lowResPreview: true // Use lower resolution during interaction
 };
 
+let db; // IndexedDB instance
+
+const debounce = (func, delay) => {
+    let timeout;
+    return function (...args) {
+        const context = this;
+        clearTimeout(timeout);
+        timeout = setTimeout(() => func.apply(context, args), delay);
+    };
+};
+
+/**
+ * Database Persistence
+ */
+function initDB() {
+    const request = indexedDB.open('pcb-xray-db', 1);
+
+    request.onupgradeneeded = e => {
+        const dbInstance = e.target.result;
+        if (!dbInstance.objectStoreNames.contains('persist')) {
+            dbInstance.createObjectStore('persist', { keyPath: 'key' });
+        }
+    };
+
+    request.onsuccess = e => {
+        db = e.target.result;
+        loadStateFromDB().then(async (savedState) => {
+            if (savedState.controlPoints) {
+                state.controlPoints = savedState.controlPoints;
+            }
+            if (savedState.view) {
+                state.view = savedState.view;
+            }
+
+            const [frontImg, backImgAsImage] = await Promise.all([
+                loadImageFromURL(savedState.imgFront),
+                loadImageFromURL(savedState.imgBack)
+            ]);
+
+            if (frontImg) {
+                state.imgFront = frontImg;
+            }
+            if (backImgAsImage) {
+                const flipCanvas = document.createElement('canvas');
+                flipCanvas.width = backImgAsImage.width;
+                flipCanvas.height = backImgAsImage.height;
+                const fCtx = flipCanvas.getContext('2d');
+                fCtx.drawImage(backImgAsImage, 0, 0);
+                state.imgBack = flipCanvas;
+            }
+
+            resizeCanvas();
+            const ref = state.imgFront || state.imgBack;
+            if (ref) {
+                state.imgDims.w = ref.width;
+                state.imgDims.h = ref.height;
+                if (!savedState.view) {
+                    fitView();
+                }
+            }
+            requestRender();
+        }).catch(err => {
+            console.error("Failed to load state from DB:", err);
+            resizeCanvas(); // Start fresh
+            drawUI();
+        });
+    };
+
+    request.onerror = e => {
+        console.error("IndexedDB error:", e.target.errorCode);
+        resizeCanvas(); // Start fresh
+        drawUI();
+    };
+}
+
+function reqToPromise(req) {
+    return new Promise((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+}
+
+async function loadStateFromDB() {
+    if (!db) return {};
+    const transaction = db.transaction('persist', 'readonly');
+    const store = transaction.objectStore('persist');
+    const [frontData, backData, pointsData, viewData] = await Promise.all([
+        reqToPromise(store.get('imgFront')),
+        reqToPromise(store.get('imgBack')),
+        reqToPromise(store.get('controlPoints')),
+        reqToPromise(store.get('view'))
+    ]);
+    return {
+        imgFront: frontData ? frontData.value : null,
+        imgBack: backData ? backData.value : null,
+        controlPoints: pointsData ? pointsData.value : null,
+        view: viewData ? viewData.value : null,
+    };
+}
+
+function loadImageFromURL(url) {
+    return new Promise((resolve) => {
+        if (!url) return resolve(null);
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = url;
+    });
+}
+
+const debouncedSaveState = debounce(() => saveFullState(), 500);
+
+function saveFullState() {
+    if (!db) return;
+    const transaction = db.transaction('persist', 'readwrite');
+    const store = transaction.objectStore('persist');
+
+    store.put({ key: 'controlPoints', value: state.controlPoints });
+    store.put({ key: 'view', value: state.view });
+
+    if (state.imgFront) {
+        store.put({ key: 'imgFront', value: state.imgFront.src });
+    } else {
+        store.delete('imgFront');
+    }
+
+    if (state.imgBack) {
+        store.put({ key: 'imgBack', value: state.imgBack.toDataURL() });
+    } else {
+        store.delete('imgBack');
+    }
+}
+
 /**
  * Initialization
  */
@@ -67,9 +200,8 @@ function init() {
     });
     window.addEventListener('keydown', handleKeyDown);
 
-    // Initial Render
-    resizeCanvas();
-    drawUI();
+    // Initial load from DB or fresh start
+    initDB();
 }
 
 /**
@@ -97,6 +229,12 @@ function worldToScreen(wx, wy) {
 function handleImageUpload(e, type) {
     const file = e.target.files[0];
     if (!file) return;
+
+    // Clear control points when a new image is loaded
+    state.controlPoints = [];
+    state.selectedIndex = -1;
+    state._cacheA = null;
+    state._cacheB = null;
 
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -129,6 +267,7 @@ function handleImageUpload(e, type) {
                 fitView();
             }
 
+            saveFullState();
             requestRender();
         };
         img.src = event.target.result;
@@ -193,11 +332,22 @@ function handleWheel(e) {
     state.view.x = pos.x - worldPos.x * state.view.scale;
     state.view.y = pos.y - worldPos.y * state.view.scale;
 
+    debouncedSaveState();
     requestRender(true); // Fast preview
     // Debounce full render? For now just rely on next frame
 }
 
 function handleKeyDown(e) {
+    // Allow deleting annotations with Ctrl-Delete while editing
+    if (e.target.tagName === 'INPUT' && e.ctrlKey && e.key === 'Delete') {
+        e.preventDefault();
+        const annotation = e.target.parentElement;
+        if (annotation && annotation.classList.contains('annotation')) {
+            annotation.remove();
+        }
+        return;
+    }
+
     // Don't delete points if user is typing in a label
     if (e.target.tagName === 'INPUT') return;
 
@@ -205,7 +355,7 @@ function handleKeyDown(e) {
         if (state.selectedIndex !== -1) {
             state.controlPoints.splice(state.selectedIndex, 1);
             state.selectedIndex = -1;
-            drawUI();
+            saveFullState();
             requestRender();
         }
     }
@@ -233,10 +383,38 @@ function handleMouseDown(e) {
         // Add new point
         // Convert screen click to world coordinate
         const worldPos = screenToWorld(pos.x, pos.y);
+
+        // Calculate offsets to maintain current warp
+        let offAx = 0, offAy = 0, offBx = 0, offBy = 0;
+        if (state.controlPoints.length > 0) {
+            let sumW = 0;
+            let sumWAx = 0, sumWAy = 0;
+            let sumWBx = 0, sumWBy = 0;
+            const eps = 1e-6;
+
+            for (const cp of state.controlPoints) {
+                const distSq = (worldPos.x - cp.pM.x) ** 2 + (worldPos.y - cp.pM.y) ** 2;
+                const w = 1 / (distSq + eps);
+
+                sumW += w;
+                sumWAx += w * (cp.pA.x - cp.pM.x);
+                sumWAy += w * (cp.pA.y - cp.pM.y);
+                sumWBx += w * (cp.pB.x - cp.pM.x);
+                sumWBy += w * (cp.pB.y - cp.pM.y);
+            }
+
+            if (sumW > 0) {
+                offAx = sumWAx / sumW;
+                offAy = sumWAy / sumW;
+                offBx = sumWBx / sumW;
+                offBy = sumWBy / sumW;
+            }
+        }
+
         const newPoint = {
             pM: { ...worldPos },
-            pA: { ...worldPos }, // Initially maps 1:1
-            pB: { ...worldPos }
+            pA: { x: worldPos.x + offAx, y: worldPos.y + offAy },
+            pB: { x: worldPos.x + offBx, y: worldPos.y + offBy }
         };
         state.controlPoints.push(newPoint);
         state.dragIndex = state.controlPoints.length - 1;
@@ -321,6 +499,7 @@ function handleMouseUp(e) {
         state.isDragging = false;
         state.dragIndex = -1;
         state.dragStartPoint = null;
+        saveFullState();
         requestRender(false); // Full quality render
     }
 }
