@@ -74,18 +74,18 @@ button:hover {
     position: relative;
     overflow: hidden;
     background-color: #111;
-    display: flex;
-    justify-content: center;
-    align-items: center;
 }
 
 #canvas-container {
     position: relative;
-    box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
+    width: 100%;
+    height: 100%;
 }
 
 canvas {
     display: block;
+    width: 100%;
+    height: 100%;
 }
 
 #canvas-main {
